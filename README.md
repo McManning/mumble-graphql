@@ -2,7 +2,19 @@
 
 ## API
 
-Note that there is no authentication implemented for the GraphQL API. Use a revproxy.
+Optional HTTP Basic auth is available. Set both `GRAPHQL_BASIC_AUTH_USER` and
+`GRAPHQL_BASIC_AUTH_PASSWORD` to require credentials on every request, including
+the subscription WebSocket. Leave either unset to keep the API open. For
+anything beyond a shared credential, put a reverse proxy in front.
+
+### Tests
+
+```sh
+python -m unittest discover -s tests
+```
+
+The auth tests need only `starlette` (already in `requirements.txt`) and the
+stdlib; they do not require a running Mumble/Ice server.
 
 ### Queries
 

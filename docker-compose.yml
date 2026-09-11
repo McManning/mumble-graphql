@@ -50,5 +50,9 @@ services:
       - ICE_HOST=mumble
       - ICE_PORT=6502
       - ICE_SECRET=writepw
+      # Optional HTTP Basic auth. Set BOTH to require credentials (also on the
+      # subscription WebSocket). Leave unset to keep the API open.
+      # - GRAPHQL_BASIC_AUTH_USER=chasebot
+      # - GRAPHQL_BASIC_AUTH_PASSWORD=change-me
     volumes:
       - ./src:/app
