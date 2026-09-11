@@ -215,6 +215,11 @@ def get_mumble_server(server_id: str) -> MumbleServer.ServerPrx | None:
     return None
 
 
+def get_mumble_meta() -> MumbleServer.MetaPrx:
+    """The Meta proxy exposes server-wide info (version, uptime)."""
+    return get_mumble_client().meta
+
+
 def mumble_heartbeat():
     """Check and refresh the Mumble server connection."""
     client = get_mumble_client()

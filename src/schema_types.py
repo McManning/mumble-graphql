@@ -80,6 +80,20 @@ class UserStateInput:
     suppress: Optional[bool] = None
 
 
+@strawberry.type(description="Mumble server version.")
+class Version:
+    major: int
+    minor: int
+    patch: int
+    text: str
+
+
+@strawberry.type(description="A registered user id paired with their name.")
+class UserNameId:
+    user_id: strawberry.ID
+    name: str
+
+
 @strawberry.type
 class User:
     _user: strawberry.Private[MumbleServer.User]

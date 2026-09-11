@@ -2,7 +2,7 @@
 
 ## API
 
-Note that there is no authentication implemented for the GraphQL API. Use a revproxy. 
+Note that there is no authentication implemented for the GraphQL API. Use a revproxy.
 
 ### Queries
 
@@ -60,6 +60,41 @@ fragment UserFragment on User {
 }
 ```
 
+Server info, user id/name resolution, and listener queries:
+
+```graphql
+query ServerInfo {
+  # Murmur software version.
+  version {
+    major
+    minor
+    patch
+    text
+  }
+  # Uptime in seconds.
+  serverUptime(serverId: "1")
+}
+
+query ResolveUsers {
+  # Registered user IDs -> names.
+  userNames(serverId: "1", ids: ["3", "5"]) {
+    userId
+    name
+  }
+  # Names -> registered user IDs.
+  userIds(serverId: "1", names: ["alice", "bob"]) {
+    userId
+    name
+  }
+}
+
+query Listeners {
+  isListening(serverId: "1", userId: "3", channelId: "4")
+  listeningChannels(serverId: "1", userId: "3")
+  listeningUsers(serverId: "1", channelId: "4")
+}
+```
+
 ### Mutations
 
 ```graphql
@@ -84,6 +119,44 @@ mutation SuppressUser {
       suppress: false
     }
   )
+}
+
+mutation UpdateChannel {
+  # Rename a channel and/or set its description (comment/tooltip).
+  # Only the fields you pass are changed; omit one to leave it as-is.
+  updateChannel(
+    serverId: "1"
+    channelId: "3"
+    name: "chasebot - busy"
+    description: "Answering a question from Alice..."
+  )
+}
+
+mutation KickUser {
+  kickUser(serverId: "1", sessionId: "2", reason: "spam")
+}
+
+mutation AddChannel {
+  # Returns the new channel's ID.
+  addChannel(serverId: "1", name: "temp-room", parentId: "0")
+}
+
+mutation RemoveChannel {
+  removeChannel(serverId: "1", channelId: "7")
+}
+
+mutation SendWelcome {
+  # Re-send the welcome message to registered user IDs.
+  sendWelcomeMessage(serverId: "1", userIds: ["3", "5"])
+}
+
+mutation StartListening {
+  # Registered user listens to a channel without joining it.
+  startListening(serverId: "1", userId: "3", channelId: "4")
+}
+
+mutation StopListening {
+  stopListening(serverId: "1", userId: "3", channelId: "4")
 }
 ```
 

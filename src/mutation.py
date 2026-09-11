@@ -1,5 +1,6 @@
 
 import strawberry
+from typing import Optional
 from strawberry import ID
 from mumble import get_mumble_server
 
@@ -55,4 +56,82 @@ class Mutation:
             user.channel = int(input.channel)
 
         server.setState(user)
+        return True
+
+    @strawberry.mutation(description="Update a channel's name and/or description. Only the fields you pass are changed.")
+    def update_channel(
+        self,
+        server_id: ID,
+        channel_id: ID,
+        name: Optional[str] = None,
+        description: Optional[str] = None,
+    ) -> bool:
+        server = get_mumble_server(server_id)
+        if not server:
+            raise ValueError(f"Server with ID {server_id} not found")
+
+        # Round-trip the full struct: setChannelState needs every field, so we
+        # fetch current state and change only the fields that were provided.
+        state = server.getChannelState(int(channel_id))
+        if name is not None:
+            state.name = name
+
+        if description is not None:
+            state.description = description
+
+        server.setChannelState(state)
+        return True
+
+    @strawberry.mutation(description="Kick a connected user by session ID.")
+    def kick_user(self, server_id: ID, session_id: ID, reason: str = "") -> bool:
+        server = get_mumble_server(server_id)
+        if not server:
+            raise ValueError(f"Server with ID {server_id} not found")
+
+        server.kickUser(int(session_id), reason)
+        return True
+
+    @strawberry.mutation(description="Create a channel under a parent. Returns the new channel's ID.")
+    def add_channel(self, server_id: ID, name: str, parent_id: ID) -> ID:
+        server = get_mumble_server(server_id)
+        if not server:
+            raise ValueError(f"Server with ID {server_id} not found")
+
+        new_id = server.addChannel(name, int(parent_id))
+        return str(new_id)
+
+    @strawberry.mutation(description="Remove a channel by ID.")
+    def remove_channel(self, server_id: ID, channel_id: ID) -> bool:
+        server = get_mumble_server(server_id)
+        if not server:
+            raise ValueError(f"Server with ID {server_id} not found")
+
+        server.removeChannel(int(channel_id))
+        return True
+
+    @strawberry.mutation(description="Re-send the server welcome message to specific registered user IDs.")
+    def send_welcome_message(self, server_id: ID, user_ids: list[ID]) -> bool:
+        server = get_mumble_server(server_id)
+        if not server:
+            raise ValueError(f"Server with ID {server_id} not found")
+
+        server.sendWelcomeMessage([int(i) for i in user_ids])
+        return True
+
+    @strawberry.mutation(description="Make a registered user start listening to a channel without joining it.")
+    def start_listening(self, server_id: ID, user_id: ID, channel_id: ID) -> bool:
+        server = get_mumble_server(server_id)
+        if not server:
+            raise ValueError(f"Server with ID {server_id} not found")
+
+        server.startListening(int(user_id), int(channel_id))
+        return True
+
+    @strawberry.mutation(description="Make a registered user stop listening to a channel.")
+    def stop_listening(self, server_id: ID, user_id: ID, channel_id: ID) -> bool:
+        server = get_mumble_server(server_id)
+        if not server:
+            raise ValueError(f"Server with ID {server_id} not found")
+
+        server.stopListening(int(user_id), int(channel_id))
         return True
