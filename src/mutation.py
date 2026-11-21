@@ -7,7 +7,7 @@ from mumble import require_mumble_server
 
 import MumbleServer
 from events import text_message_events
-from schema_types import TextMessageEvent, UserStateInput
+from schema_types import Channel, Server, TextMessageEvent, User, UserStateInput
 
 
 def _publish_server_message(server, server_id, text, sessions=(), channels=(), trees=()):
@@ -26,11 +26,11 @@ def _publish_server_message(server, server_id, text, sessions=(), channels=(), t
 
 @strawberry.type
 class Mutation:
-    @strawberry.mutation(description="Update the welcome message for a server.")
-    async def update_welcome_message(self, server_id: ID, text: str) -> bool:
+    @strawberry.mutation(description="Update the welcome message for a server. Returns the server.")
+    async def update_welcome_message(self, server_id: ID, text: str) -> Server:
         server = require_mumble_server(server_id)
         await call(server.setConf, "welcometext", text)
-        return True
+        return Server(server, str(server_id))
 
     @strawberry.mutation(description="Send text message to a single user. Also published to the `textMessage` subscription with a null sender.")
     async def send_message(self, server_id: ID, session_id: ID, text: str) -> bool:
@@ -49,8 +49,8 @@ class Mutation:
             _publish_server_message(server, server_id, text, channels=[int(channel_id)])
         return True
 
-    @strawberry.mutation(description="Set user state. You can use this to move, mute and deafen users.")
-    async def user_state(self, server_id: ID, input: UserStateInput) -> bool:
+    @strawberry.mutation(description="Set user state. You can use this to move, mute and deafen users. Returns the updated user.")
+    async def set_user_state(self, server_id: ID, input: UserStateInput) -> User:
         server = require_mumble_server(server_id)
 
         def update():
@@ -69,18 +69,19 @@ class Mutation:
                 user.channel = int(input.channel)
 
             server.setState(user)
+            # Re-read so the result reflects what Murmur actually applied.
+            return server.getState(int(input.id))
 
-        await call(update)
-        return True
+        return User(await call(update), server, str(server_id))
 
-    @strawberry.mutation(description="Update a channel's name and/or description. Only the fields you pass are changed.")
+    @strawberry.mutation(description="Update a channel's name and/or description. Only the fields you pass are changed. Returns the updated channel.")
     async def update_channel(
         self,
         server_id: ID,
         channel_id: ID,
         name: Optional[str] = None,
         description: Optional[str] = None,
-    ) -> bool:
+    ) -> Channel:
         server = require_mumble_server(server_id)
 
         def update():
@@ -94,9 +95,9 @@ class Mutation:
                 state.description = description
 
             server.setChannelState(state)
+            return server.getChannelState(int(channel_id))
 
-        await call(update)
-        return True
+        return Channel(await call(update))
 
     @strawberry.mutation(description="Kick a connected user by session ID.")
     async def kick_user(self, server_id: ID, session_id: ID, reason: str = "") -> bool:
@@ -104,11 +105,15 @@ class Mutation:
         await call(server.kickUser, int(session_id), reason)
         return True
 
-    @strawberry.mutation(description="Create a channel under a parent. Returns the new channel's ID.")
-    async def add_channel(self, server_id: ID, name: str, parent_id: ID) -> ID:
+    @strawberry.mutation(description="Create a channel under a parent. Returns the new channel.")
+    async def add_channel(self, server_id: ID, name: str, parent_id: ID) -> Channel:
         server = require_mumble_server(server_id)
-        new_id = await call(server.addChannel, name, int(parent_id))
-        return str(new_id)
+
+        def add():
+            new_id = server.addChannel(name, int(parent_id))
+            return server.getChannelState(new_id)
+
+        return Channel(await call(add))
 
     @strawberry.mutation(description="Remove a channel by ID.")
     async def remove_channel(self, server_id: ID, channel_id: ID) -> bool:

@@ -82,3 +82,17 @@ async def call(fn: Callable[..., T], *args: Any) -> T:
         if translated is e:
             raise
         raise translated from e
+
+
+async def call_or_none(missing: tuple[type, ...], fn: Callable[..., T], *args: Any) -> T | None:
+    """Like call(), but return None if fn raises one of the `missing` exceptions.
+
+    For lookups where "doesn't exist" should be a null result, not an error.
+    """
+    def run():
+        try:
+            return fn(*args)
+        except missing:
+            return None
+
+    return await call(run)

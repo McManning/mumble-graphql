@@ -1,9 +1,12 @@
 
+from typing import Optional
+
 import strawberry
 from strawberry import ID
-from ice_calls import call
-from mumble import get_mumble_servers, get_mumble_meta, require_mumble_server
-from schema_types import Server, Version, UserNameId
+import MumbleServer
+from ice_calls import call, call_or_none
+from mumble import find_mumble_server, get_mumble_servers, get_mumble_meta, require_mumble_server
+from schema_types import Channel, Server, User, Version, UserNameId
 
 
 @strawberry.type
@@ -11,6 +14,25 @@ class Query:
     @strawberry.field(description="Get a list of all servers.")
     def servers(self) -> list[Server]:
         return [Server(s, sid) for sid, s in get_mumble_servers().items()]
+
+    @strawberry.field(description="Get a single server by ID. Null if no such server exists.")
+    def server(self, id: ID) -> Optional[Server]:
+        server = find_mumble_server(id)
+        return Server(server, str(id)) if server else None
+
+    @strawberry.field(description="Get a single channel by ID. Null if no such channel exists.")
+    async def channel(self, server_id: ID, id: ID) -> Optional[Channel]:
+        server = require_mumble_server(server_id)
+        state = await call_or_none(
+            (MumbleServer.InvalidChannelException,), server.getChannelState, int(id))
+        return Channel(state) if state else None
+
+    @strawberry.field(description="Get a single connected user by session ID. Null if no such session exists.")
+    async def user(self, server_id: ID, session_id: ID) -> Optional[User]:
+        server = require_mumble_server(server_id)
+        state = await call_or_none(
+            (MumbleServer.InvalidSessionException,), server.getState, int(session_id))
+        return User(state, server, str(server_id)) if state else None
 
     @strawberry.field(description="Get the Mumble (Murmur) server software version.")
     async def version(self) -> Version:

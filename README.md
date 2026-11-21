@@ -39,7 +39,7 @@ query GetServers {
 fragment ChannelFragment on Channel {
   id
   name
-  parent
+  parent # Null for the root channel
   links
   description
   temporary
@@ -69,6 +69,25 @@ fragment UserFragment on User {
   osVersion
   version
   release
+}
+```
+
+Look up a single server, channel, or connected user. Each returns `null` if it
+doesn't exist; `channel` and `user` return a `NOT_FOUND` error if the server
+doesn't exist.
+
+```graphql
+query Lookups {
+  server(id: "1") {
+    id
+    isRunning
+  }
+  channel(serverId: "1", id: "3") {
+    ...ChannelFragment
+  }
+  user(serverId: "1", sessionId: "2") {
+    ...UserFragment
+  }
 }
 ```
 
@@ -109,9 +128,15 @@ query Listeners {
 
 ### Mutations
 
+Mutations that change a server, channel, or user return the updated object, so
+you can select the fields you need. Action-only mutations (sending messages,
+kicking, removing, listening) return `true`.
+
 ```graphql
 mutation UpdateWelcomeMessage {
-  updateWelcomeMessage(serverId: "1", text: "Welcome to my server!")
+  updateWelcomeMessage(serverId: "1", text: "Welcome to my server!") {
+    welcomeMessage
+  }
 }
 
 mutation SendMessageToChannel {
@@ -124,13 +149,16 @@ mutation SendMessageToChannel {
 }
 
 mutation SuppressUser {
-  userState(
+  setUserState(
     serverId: "1"
     input: {
       id: "2" # Session ID of the user, not registered ID
       suppress: false
     }
-  )
+  ) {
+    id
+    suppress
+  }
 }
 
 mutation UpdateChannel {
@@ -141,7 +169,11 @@ mutation UpdateChannel {
     channelId: "3"
     name: "chasebot - busy"
     description: "Answering a question from Alice..."
-  )
+  ) {
+    id
+    name
+    description
+  }
 }
 
 mutation KickUser {
@@ -149,8 +181,11 @@ mutation KickUser {
 }
 
 mutation AddChannel {
-  # Returns the new channel's ID.
-  addChannel(serverId: "1", name: "temp-room", parentId: "0")
+  # Returns the new channel.
+  addChannel(serverId: "1", name: "temp-room", parentId: "0") {
+    id
+    name
+  }
 }
 
 mutation RemoveChannel {
@@ -176,14 +211,23 @@ mutation StopListening {
 
 Subscriptions are against all servers simultaneously. Subscriptions will stay connected even if a Mumble server is stopped or restarted.
 
+Each subscription takes optional filter arguments; omit them to receive every event:
+
+- `textMessage(serverId, channelId)`: `channelId` matches messages sent to that channel directly or to a channel tree rooted at it. A message sent to a parent's tree does not match its subchannels.
+- `userChange(serverId, sessionId)`
+- `channelChange(serverId, channelId)`
+
+Every event has a `timestamp`: when this API received it, in UTC.
+
 `textMessage` includes messages sent through this API's `sendMessage` and `sendChannelMessage` mutations, with a null `user`. Messages that other tools send directly over Ice (e.g. bots calling `Server.sendMessage`) **do not appear**: Murmur only reports messages typed by connected clients to Ice callbacks. To see bot messages in the subscription, have those bots send through this API.
 
 ```graphql
 # A user or the server sends a message to one or more channels or directly to other users
 subscription TextMessage {
-  textMessage {
+  textMessage(serverId: "1") {
     text
     serverId
+    timestamp
     # Sender. `user.id` is the sender's session ID, which also
     # identifies anonymous users (whose `userId` is -1).
     # Null when the server sent the message (see above).
@@ -205,6 +249,7 @@ subscription UserChange {
   userChange {
     changeType # CONNECTED, DISCONNECTED, STATE_CHANGED
     serverId
+    timestamp
     user {
       ...UserFragment
     }

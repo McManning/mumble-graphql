@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from enum import Enum
 from typing import Optional
 import strawberry
@@ -63,8 +64,11 @@ class Channel:
     def name(self) -> str:
         return self._channel.name
 
-    @strawberry.field(description="Get the ID of the parent channel.")
-    def parent(self) -> strawberry.ID:
+    @strawberry.field(description="Get the ID of the parent channel. Null for the root channel.")
+    def parent(self) -> Optional[strawberry.ID]:
+        # Murmur reports the root channel's parent as -1.
+        if self._channel.parent < 0:
+            return None
         return self._channel.parent
 
     @strawberry.field(description="List of linked channel IDs")
@@ -211,12 +215,13 @@ class User:
         )
 
 
-@strawberry.type(description="Event when a user sends a text message.")
+@strawberry.type(description="Event when a user or the server sends a text message.")
 class TextMessageEvent:
     _user: strawberry.Private[Optional[MumbleServer.User]]
     _message: strawberry.Private[MumbleServer.TextMessage]
     _server: strawberry.Private[MumbleServer.ServerPrx]
     _server_id: strawberry.Private[str]
+    _timestamp: strawberry.Private[datetime]
 
     def __init__(self, user: Optional[MumbleServer.User], message: MumbleServer.TextMessage, server: MumbleServer.ServerPrx, server_id: str):
         """`user` is None for messages the server sent (via this API's mutations)."""
@@ -224,6 +229,7 @@ class TextMessageEvent:
         self._message = message
         self._server = server
         self._server_id = server_id
+        self._timestamp = datetime.now(timezone.utc)
 
     @strawberry.field(description="The user who sent the message, including their session ID (`User.id`). Null if the server sent it through this API's `sendMessage` / `sendChannelMessage` mutations.")
     def user(self) -> Optional[User]:
@@ -244,6 +250,10 @@ class TextMessageEvent:
     @strawberry.field(description="The server this message was sent to.")
     def server_id(self) -> strawberry.ID:
         return self._server_id
+
+    @strawberry.field(description="When this API received the event, in UTC.")
+    def timestamp(self) -> datetime:
+        return self._timestamp
 
     @strawberry.field(description="Channels who were sent this message. Matches `Channel.id`.")
     def channel_ids(self) -> list[strawberry.ID]:
@@ -273,12 +283,14 @@ class UserChangeEvent:
     _user: strawberry.Private[MumbleServer.User]
 
     _server_id: strawberry.Private[str]
+    _timestamp: strawberry.Private[datetime]
 
     def __init__(self, changeType: UserChangeType, user: MumbleServer.User, server: MumbleServer.ServerPrx, server_id: str):
         self.changeType = changeType
         self._user = user
         self._server = server
         self._server_id = server_id
+        self._timestamp = datetime.now(timezone.utc)
 
     @strawberry.field(description="The user who changed their state.")
     def user(self) -> User:
@@ -287,6 +299,10 @@ class UserChangeEvent:
     @strawberry.field(description="The server this user is connected to.")
     def server_id(self) -> strawberry.ID:
         return self._server_id
+
+    @strawberry.field(description="When this API received the event, in UTC.")
+    def timestamp(self) -> datetime:
+        return self._timestamp
 
 
 @strawberry.enum
@@ -304,12 +320,14 @@ class ChannelChangeEvent:
     _server: strawberry.Private[MumbleServer.ServerPrx]
 
     _server_id: strawberry.Private[str]
+    _timestamp: strawberry.Private[datetime]
 
     def __init__(self, changeType: ChannelChangeType, channel: MumbleServer.Channel, server: MumbleServer.ServerPrx, server_id: str):
         self.changeType = changeType
         self._channel = channel
         self._server = server
         self._server_id = server_id
+        self._timestamp = datetime.now(timezone.utc)
 
     @strawberry.field(description="The channel that changed its state.")
     def channel(self) -> Channel:
@@ -318,3 +336,7 @@ class ChannelChangeEvent:
     @strawberry.field(description="The parent server for this channel.")
     def server_id(self) -> strawberry.ID:
         return self._server_id
+
+    @strawberry.field(description="When this API received the event, in UTC.")
+    def timestamp(self) -> datetime:
+        return self._timestamp

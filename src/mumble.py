@@ -269,12 +269,19 @@ def get_mumble_server(server_id: str) -> MumbleServer.ServerPrx | None:
     return get_mumble_client().servers.get(str(server_id))
 
 
-def require_mumble_server(server_id: str) -> MumbleServer.ServerPrx:
-    """Like get_mumble_server, but raises a NOT_FOUND GraphQL error."""
+def find_mumble_server(server_id: str) -> MumbleServer.ServerPrx | None:
+    """Like get_mumble_server, but raises MUMBLE_UNAVAILABLE when disconnected,
+    so "no such server" and "can't reach Mumble" aren't confused."""
     server = get_mumble_server(server_id)
+    if server is None and not get_mumble_client().is_connected():
+        raise unavailable()
+    return server
+
+
+def require_mumble_server(server_id: str) -> MumbleServer.ServerPrx:
+    """Like find_mumble_server, but raises a NOT_FOUND GraphQL error."""
+    server = find_mumble_server(server_id)
     if server is None:
-        if not get_mumble_client().is_connected():
-            raise unavailable()
         raise not_found("Server", server_id)
     return server
 
