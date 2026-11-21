@@ -182,9 +182,15 @@ subscription TextMessage {
   textMessage {
     text
     serverId
-    userId
-    channelIds
-    sessionIds
+    # Sender. `user.id` is the sender's session ID, which also
+    # identifies anonymous users (whose `userId` is -1).
+    user {
+      id
+      userId
+      name
+    }
+    channelIds # Recipient channels
+    sessionIds # Recipient sessions (direct messages)
   }
 }
 

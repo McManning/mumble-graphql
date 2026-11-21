@@ -206,7 +206,11 @@ class TextMessageEvent:
         self._message = message
         self._server = server
 
-    @strawberry.field(description="The user who sent the message.")
+    @strawberry.field(description="The user who sent the message, including their session ID (`User.id`).")
+    def user(self) -> User:
+        return User(self._user, self._server)
+
+    @strawberry.field(description="Registered user ID of the sender. -1 if the sender is anonymous; use `user.id` (session ID) to identify anonymous senders.")
     def user_id(self) -> strawberry.ID:
         return self._user.userid
 
