@@ -1,10 +1,13 @@
 
 import asyncio
+import logging
 import threading
 from typing import Generic, TypeVar
 from uuid import UUID, uuid4
 
 from schema_types import ChannelChangeEvent, TextMessageEvent, UserChangeEvent
+
+log = logging.getLogger(__name__)
 
 TEvent = TypeVar("TEvent")
 
@@ -27,7 +30,7 @@ class EventManager(Generic[TEvent]):
         subscription_id = uuid4()
         loop = asyncio.get_running_loop()
 
-        print('Add subscription id', subscription_id)
+        log.info('Add subscription id %s', subscription_id)
         with self._lock:
             self._subscribers[subscription_id] = (loop, asyncio.Queue())
         return subscription_id
@@ -37,7 +40,7 @@ class EventManager(Generic[TEvent]):
             removed = self._subscribers.pop(subscription_id, None)
 
         if removed is not None:
-            print('Remove subscription id', subscription_id)
+            log.info('Remove subscription id %s', subscription_id)
 
     async def next_events(self, subscription_id: UUID) -> list[TEvent]:
         """Wait for at least one event, then return it plus any others already queued."""
@@ -57,7 +60,7 @@ class EventManager(Generic[TEvent]):
                 return events
 
     def publish(self, event: TEvent):
-        print('Publish event', event)
+        log.debug('Publish event %s', event)
 
         with self._lock:
             subscribers = list(self._subscribers.values())

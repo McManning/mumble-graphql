@@ -1,10 +1,14 @@
+import logging
 import os
 import threading
 import Ice
 import MumbleServer
 from schema_types import ChannelChangeEvent, ChannelChangeType, TextMessageEvent, UserChangeEvent, UserChangeType
 from events import text_message_events, user_change_events, channel_change_events
+from ice_calls import not_found, unavailable
 from textures import invalidate_texture_cache
+
+log = logging.getLogger(__name__)
 
 
 class MetaCallback(MumbleServer.MetaCallback):
@@ -20,8 +24,8 @@ class MetaCallback(MumbleServer.MetaCallback):
         """
         # Murmur drops a server's callbacks when it stops, so (re)attach here.
         # The server may also be new since we connected, so track it too.
-        self._client.track_server(server)
-        self._client.attach_server_callback(self._adapter, server)
+        server_id = self._client.track_server(server)
+        self._client.attach_server_callback(self._adapter, server, server_id)
 
     def stopped(self, server, current=None):
         """ Called when a server is stopped.
@@ -39,7 +43,7 @@ class ServerContextCallback(MumbleServer.ServerContextCallback):
         self.server = server
 
     def contextAction(self, action, p, session, channel_id):
-        print(action, p)
+        log.debug("Context action %s from %s", action, p)
 
 
 class ServerCallback(MumbleServer.ServerCallback):
@@ -94,12 +98,19 @@ class ServerCallback(MumbleServer.ServerCallback):
         self._publish_channel(ChannelChangeType.STATE_CHANGED, channel)
 
 
+def _identity_key(server: MumbleServer.ServerPrx) -> tuple[str, str]:
+    identity = server.ice_getIdentity()
+    return (identity.category, identity.name)
+
+
 class MumbleClient:
     """
     Communicator to a Mumble servers using Ice.
     """
     meta: MumbleServer.MetaPrx = None
-    servers: list[MumbleServer.ServerPrx]
+    # Server ID -> proxy. Replaced wholesale (never mutated) so request
+    # threads can read it without taking the lock.
+    servers: dict[str, MumbleServer.ServerPrx]
     comm: Ice.Communicator = None
 
     def __init__(self, host: str = 'localhost', port: int = 6502, secret: str = None):
@@ -107,7 +118,10 @@ class MumbleClient:
         self.port = port
         self.proxy = f'Meta:tcp -h {self.host} -p {self.port}'
         self.secret = secret
-        self.servers = []
+        self.servers = {}
+        # Proxy identity -> server ID. Server IDs never change, so this saves
+        # an id() round trip per server on every refresh.
+        self._ids_by_identity: dict[tuple[str, str], str] = {}
         # connect() can be called from request handlers and the heartbeat thread.
         self._lock = threading.RLock()
 
@@ -123,6 +137,12 @@ class MumbleClient:
                 props.setProperty('Ice.Default.EncodingVersion', '1.0')
                 props.setProperty('Ice.MessageSizeMax', os.environ.get(
                     'ICE_MESSAGE_SIZE_MAX', '65536'))
+                # Ice waits forever by default. If Murmur hangs without closing
+                # the connection, each call would hold a worker thread
+                # (see ice_calls.call) indefinitely until the pool is
+                # exhausted. Milliseconds; -1 disables the timeout.
+                props.setProperty('Ice.Default.InvocationTimeout', os.environ.get(
+                    'ICE_INVOCATION_TIMEOUT', '60000'))
 
                 idd = Ice.InitializationData()
                 idd.properties = props
@@ -135,17 +155,17 @@ class MumbleClient:
                 meta = MumbleServer.MetaPrx.checkedCast(base)
                 assert meta is not None
 
-                self.servers = list(meta.getAllServers())
-                print(f"Found {len(self.servers)} servers")
+                self.servers = self._index_servers(meta.getAllServers())
+                log.info("Found %d servers", len(self.servers))
 
                 self.bind_events(meta)
                 self.meta = meta
                 return self.meta
 
             except MumbleServer.InvalidSecretException as e:
-                print(f"Invalid secret: {e}")
+                log.error("Invalid Ice secret: %r", e)
             except Exception as e:
-                print(f"Error connecting to Mumble server: {e}")
+                log.error("Error connecting to Mumble server: %r", e)
 
             self.disconnect()
             return None
@@ -156,34 +176,45 @@ class MumbleClient:
                 try:
                     self.comm.destroy()
                 except Exception as e:
-                    print(f"Error closing Ice communicator: {e}")
+                    log.warning("Error closing Ice communicator: %r", e)
 
             self.comm = None
             self.meta = None
-            self.servers = []
+            self.servers = {}
+            self._ids_by_identity = {}
 
     def is_connected(self) -> bool:
         return self.meta is not None
+
+    def _server_id(self, server: MumbleServer.ServerPrx) -> str:
+        key = _identity_key(server)
+        server_id = self._ids_by_identity.get(key)
+        if server_id is None:
+            server_id = str(server.id())
+            self._ids_by_identity[key] = server_id
+        return server_id
+
+    def _index_servers(self, servers) -> dict[str, MumbleServer.ServerPrx]:
+        return {self._server_id(s): s for s in servers}
 
     def refresh_servers(self):
         """Re-read the server list. Also acts as a liveness check on Meta."""
         with self._lock:
             if self.meta is None:
                 raise ConnectionError('Not connected to Mumble')
-            self.servers = list(self.meta.getAllServers())
+            self.servers = self._index_servers(self.meta.getAllServers())
 
-    def track_server(self, server: MumbleServer.ServerPrx):
-        """Add a server to `servers` if it isn't already listed."""
+    def track_server(self, server: MumbleServer.ServerPrx) -> str:
+        """Add a server to `servers` if it isn't already listed. Returns its ID."""
         with self._lock:
-            identity = server.ice_getIdentity()
-            if not any(s.ice_getIdentity() == identity for s in self.servers):
-                # Replace rather than append so readers iterating the old
-                # list on another thread aren't affected.
-                self.servers = self.servers + [server]
+            server_id = self._server_id(server)
+            if server_id not in self.servers:
+                self.servers = {**self.servers, server_id: server}
+            return server_id
 
-    def attach_server_callback(self, adapter, server: MumbleServer.ServerPrx):
+    def attach_server_callback(self, adapter, server: MumbleServer.ServerPrx, server_id: str):
         server_cb = MumbleServer.ServerCallbackPrx.uncheckedCast(
-            adapter.addWithUUID(ServerCallback(server, str(server.id())))
+            adapter.addWithUUID(ServerCallback(server, server_id))
         )
         server.addCallback(server_cb)
 
@@ -201,51 +232,58 @@ class MumbleClient:
 
         # Attach event handlers to all already running server instances
         for server in meta.getBootedServers():
-            self.attach_server_callback(adapter, server)
+            self.attach_server_callback(adapter, server, self._server_id(server))
 
 
 _client = None
+_client_lock = threading.Lock()
 
 
-def get_mumble_client():
+def get_mumble_client() -> MumbleClient:
     global _client
-    if _client is None:
-        if os.environ.get('ICE_HOST') is None:
-            raise KeyError('Missing required ICE_HOST envvar')
+    with _client_lock:
+        if _client is None:
+            if os.environ.get('ICE_HOST') is None:
+                raise KeyError('Missing required ICE_HOST envvar')
 
-        _client = MumbleClient(
-            host=os.environ.get('ICE_HOST'),
-            port=os.environ.get('ICE_PORT') or 6502,
-            secret=os.environ.get('ICE_SECRET')
-        )
-        if _client.connect():
-            print(f"Connected to Mumble server at {_client.host}:{_client.port}")
-        else:
-            # Keep the client around; the heartbeat keeps retrying.
-            print(f"Could not connect to Mumble server at {_client.host}:{_client.port}")
+            _client = MumbleClient(
+                host=os.environ.get('ICE_HOST'),
+                port=os.environ.get('ICE_PORT') or 6502,
+                secret=os.environ.get('ICE_SECRET')
+            )
+            if _client.connect():
+                log.info("Connected to Mumble server at %s:%s", _client.host, _client.port)
+            else:
+                # Keep the client around; the heartbeat keeps retrying.
+                log.error("Could not connect to Mumble server at %s:%s", _client.host, _client.port)
 
     return _client
 
 
-def get_mumble_servers() -> list[MumbleServer.ServerPrx]:
-    client = get_mumble_client()
-    return client.servers or []
+def get_mumble_servers() -> dict[str, MumbleServer.ServerPrx]:
+    """All known servers (running or not), keyed by server ID."""
+    return get_mumble_client().servers
 
 
 def get_mumble_server(server_id: str) -> MumbleServer.ServerPrx | None:
-    client = get_mumble_client()
-    for server in client.servers:
-        if str(server.id()) == server_id:
-            return server
+    return get_mumble_client().servers.get(str(server_id))
 
-    return None
+
+def require_mumble_server(server_id: str) -> MumbleServer.ServerPrx:
+    """Like get_mumble_server, but raises a NOT_FOUND GraphQL error."""
+    server = get_mumble_server(server_id)
+    if server is None:
+        if not get_mumble_client().is_connected():
+            raise unavailable()
+        raise not_found("Server", server_id)
+    return server
 
 
 def get_mumble_meta() -> MumbleServer.MetaPrx:
     """The Meta proxy exposes server-wide info (version, uptime)."""
     meta = get_mumble_client().meta
     if meta is None:
-        raise ConnectionError('Not connected to Mumble')
+        raise unavailable()
     return meta
 
 
@@ -258,12 +296,12 @@ def mumble_heartbeat():
     """
     client = get_mumble_client()
     if not client.is_connected():
-        print("Heartbeat: Not connected, reconnecting...")
+        log.warning("Heartbeat: Not connected, reconnecting...")
         client.connect()
         return
 
     try:
         client.refresh_servers()
     except Exception as e:
-        print(f"Heartbeat: {e!r}, reconnecting...")
+        log.warning("Heartbeat: %r, reconnecting...", e)
         client.connect()

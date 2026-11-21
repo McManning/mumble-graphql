@@ -1,7 +1,11 @@
 
 import base64
+import logging
 from io import BytesIO
+from typing import Callable
 from PIL import Image
+
+log = logging.getLogger(__name__)
 
 # Mapping between a [server_id:user_id] -> Data URI
 texture_cache: dict[str, str] = {}
@@ -30,23 +34,27 @@ def get_cache_key(server_id: str, user_id: str) -> str:
     return f"{server_id}:{user_id}"
 
 
-def get_texture_cache(server_id: str, user_id: str) -> str | None:
-    """Get the cached texture, if present"""
+def get_texture(server_id: str, user_id: str, fetch: Callable[[], bytes | None]) -> str | None:
+    """Return a user's texture as a PNG data URI, fetching it on a cache miss.
+
+    "No texture" is cached too (as None), so users without an avatar don't
+    cost a getTexture round trip on every lookup. Blocking; call it from a
+    worker thread.
+    """
     key = get_cache_key(server_id, user_id)
-    if not key in texture_cache:
-        return None
+    if key in texture_cache:
+        return texture_cache[key]
 
-    return texture_cache[key]
+    texture = fetch()
+    data_uri = None
+    if texture:
+        try:
+            data_uri = texture_to_data_uri(texture)
+        except Exception as e:
+            # Murmur stores whatever the client uploaded; don't fail the
+            # whole query over an image PIL can't decode.
+            log.warning("Could not decode texture for %s: %r", key, e)
 
-
-def set_texture_cache(server_id: str, user_id: str, texture: bytes | None) -> str:
-    """Cache the raw texture as a PNG data URI and return that URI"""
-    if not texture:
-        data_uri = None
-    else:
-        data_uri = texture_to_data_uri(texture)
-
-    key = get_cache_key(server_id, user_id)
     texture_cache[key] = data_uri
     return data_uri
 

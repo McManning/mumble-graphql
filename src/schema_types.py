@@ -3,36 +3,49 @@ from typing import Optional
 import strawberry
 
 import MumbleServer
-from textures import get_texture_cache, set_texture_cache
+from ice_calls import call
+from textures import get_texture
 from utils import address_tuple_to_ipv6, format_client_version
 
 
 @strawberry.type
 class Server:
     _server: strawberry.Private[MumbleServer.ServerPrx]
+    _server_id: strawberry.Private[str]
 
-    def __init__(self, server: MumbleServer.ServerPrx):
+    def __init__(self, server: MumbleServer.ServerPrx, server_id: str):
         self._server = server
+        self._server_id = server_id
 
     @strawberry.field(description="Get the ID of the server.")
     def id(self) -> strawberry.ID:
-        return self._server.id()
+        return self._server_id
 
     @strawberry.field(description="Check if the server is running.")
-    def is_running(self) -> bool:
-        return self._server.isRunning()
+    async def is_running(self) -> bool:
+        return await call(self._server.isRunning)
 
     @strawberry.field(description="Get the channels for this server. This includes all nested channels as a flat list.")
-    def channels(self) -> list["Channel"]:
-        return [Channel(c) for c in self._server.getChannels().values()]
+    async def channels(self) -> list["Channel"]:
+        channels = await call(self._server.getChannels)
+        return [Channel(c) for c in channels.values()]
 
     @strawberry.field(description="Get all currently connected users on the server.")
-    def users(self) -> list["User"]:
-        return [User(u, self._server) for u in self._server.getUsers().values()]
+    async def users(self) -> list["User"]:
+        users = await call(self._server.getUsers)
+        return [User(u, self._server, self._server_id) for u in users.values()]
 
-    @strawberry.field(description="Get the welcome message for the server.")
-    def welcome_message(self) -> str:
-        return self._server.getConf("welcometext")
+    @strawberry.field(description="Get the welcome message for the server. Falls back to the default from the Murmur config file when the server has no override.")
+    async def welcome_message(self) -> str:
+        # getConf returns "" when this server doesn't override the key; Murmur
+        # then uses the value from its ini file, exposed via getDefaultConf.
+        text = await call(self._server.getConf, "welcometext")
+        if text:
+            return text
+
+        from mumble import get_mumble_meta  # mumble imports this module
+        defaults = await call(get_mumble_meta().getDefaultConf)
+        return defaults.get("welcometext", "")
 
 
 @strawberry.type
@@ -98,10 +111,12 @@ class UserNameId:
 class User:
     _user: strawberry.Private[MumbleServer.User]
     _server: strawberry.Private[MumbleServer.ServerPrx]
+    _server_id: strawberry.Private[str]
 
-    def __init__(self, user: MumbleServer.User, server: MumbleServer.ServerPrx):
+    def __init__(self, user: MumbleServer.User, server: MumbleServer.ServerPrx, server_id: str):
         self._user = user
         self._server = server
+        self._server_id = server_id
 
     @strawberry.field(description="Session ID. This identifies the connection to the server.")
     def id(self) -> strawberry.ID:
@@ -180,18 +195,19 @@ class User:
         return address_tuple_to_ipv6(self._user.address)
 
     @strawberry.field(description="Base64 encoded texture data URI. Only available for registered users.")
-    def texture(self) -> str | None:
+    async def texture(self) -> str | None:
         # ServerPrx.getTexture is only for registered users.
-        if self._user.userid == -1:
+        if self._user.userid < 0:
             return None
 
-        server_id = self._server.id()
         user_id = self._user.userid
-
-        return get_texture_cache(server_id, user_id) or set_texture_cache(
-            server_id,
+        # The fetch and the PNG re-encode both block, so run the whole
+        # cache lookup in a worker thread.
+        return await call(
+            get_texture,
+            self._server_id,
             user_id,
-            self._server.getTexture(user_id)
+            lambda: self._server.getTexture(user_id),
         )
 
 
@@ -210,7 +226,7 @@ class TextMessageEvent:
 
     @strawberry.field(description="The user who sent the message, including their session ID (`User.id`).")
     def user(self) -> User:
-        return User(self._user, self._server)
+        return User(self._user, self._server, self._server_id)
 
     @strawberry.field(description="Registered user ID of the sender. -1 if the sender is anonymous; use `user.id` (session ID) to identify anonymous senders.")
     def user_id(self) -> strawberry.ID:
@@ -257,7 +273,7 @@ class UserChangeEvent:
 
     @strawberry.field(description="The user who changed their state.")
     def user(self) -> User:
-        return User(self._user, self._server)
+        return User(self._user, self._server, self._server_id)
 
     @strawberry.field(description="The server this user is connected to.")
     def server_id(self) -> strawberry.ID:

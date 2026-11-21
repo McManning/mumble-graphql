@@ -11,13 +11,22 @@ if str(parent_dir) not in sys.path:
 
 
 import asyncio
+import os
 import strawberry
 from fastapi import FastAPI
 
 from strawberry.fastapi import GraphQLRouter
 
+# Configure before importing app modules so their loggers inherit it.
+# LOG_LEVEL=DEBUG also logs every published event.
+logging.basicConfig(
+    level=os.environ.get("LOG_LEVEL", "INFO").upper(),
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+)
+log = logging.getLogger("app")
+
 from auth import BasicAuthMiddleware, get_basic_auth_credentials
-from mumble import mumble_heartbeat
+from mumble import get_mumble_client, mumble_heartbeat
 from query import Query
 from mutation import Mutation
 from subscription import Subscription
@@ -32,10 +41,19 @@ graphql_app = GraphQLRouter(schema)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Connect up front (in a worker thread, since it blocks) rather than on
+    # the first request. Fails fast if ICE_HOST is missing; if Mumble is just
+    # unreachable, startup continues and the heartbeat keeps retrying.
+    client = await asyncio.to_thread(get_mumble_client)
+
     scheduler = BackgroundScheduler()
     scheduler.add_job(mumble_heartbeat, "interval", seconds = 30)
     scheduler.start()
-    yield
+    try:
+        yield
+    finally:
+        scheduler.shutdown(wait=False)
+        await asyncio.to_thread(client.disconnect)
 
 app = FastAPI(lifespan=lifespan)
 
@@ -44,8 +62,8 @@ app = FastAPI(lifespan=lifespan)
 _basic_auth = get_basic_auth_credentials()
 if _basic_auth:
     app.add_middleware(BasicAuthMiddleware, user=_basic_auth[0], password=_basic_auth[1])
-    print("GraphQL basic auth: ENABLED")
+    log.info("GraphQL basic auth: ENABLED")
 else:
-    print("GraphQL basic auth: disabled (set GRAPHQL_BASIC_AUTH_USER and GRAPHQL_BASIC_AUTH_PASSWORD to enable)")
+    log.info("GraphQL basic auth: disabled (set GRAPHQL_BASIC_AUTH_USER and GRAPHQL_BASIC_AUTH_PASSWORD to enable)")
 
 app.include_router(graphql_app, prefix="/graphql")
