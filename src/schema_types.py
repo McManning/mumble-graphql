@@ -4,7 +4,7 @@ import strawberry
 
 import MumbleServer
 from textures import get_texture_cache, set_texture_cache
-from utils import address_tuple_to_ipv6
+from utils import address_tuple_to_ipv6, format_client_version
 
 
 @strawberry.type
@@ -55,8 +55,8 @@ class Channel:
         return self._channel.parent
 
     @strawberry.field(description="List of linked channel IDs")
-    def links(self) -> list[strawberry.ID] | None:
-        self._channel.links
+    def links(self) -> list[strawberry.ID]:
+        return list(self._channel.links)
 
     @strawberry.field(description="Get the description of the channel.")
     def description(self) -> str:
@@ -145,7 +145,7 @@ class User:
 
     @strawberry.field(description="Is the User recording?")
     def recording(self) -> bool:
-        return self._user.selfDeaf
+        return self._user.recording
 
     @strawberry.field(description="Seconds user has been online.")
     def online_secs(self) -> int:
@@ -167,9 +167,9 @@ class User:
     def os_version(self) -> str:
         return self._user.osversion
 
-    @strawberry.field(description="Client version.")
+    @strawberry.field(description="Client version, formatted as `major.minor.patch`. Empty if unknown.")
     def version(self) -> str:
-        return self._user.version or self._user.version2
+        return format_client_version(self._user.version, self._user.version2)
 
     @strawberry.field(description="Client release. For official releases, this equals the version. For snapshots and git compiles, this will be something else.")
     def release(self) -> str:
@@ -200,11 +200,13 @@ class TextMessageEvent:
     _user: strawberry.Private[MumbleServer.User]
     _message: strawberry.Private[MumbleServer.TextMessage]
     _server: strawberry.Private[MumbleServer.ServerPrx]
+    _server_id: strawberry.Private[str]
 
-    def __init__(self, user: MumbleServer.User, message: MumbleServer.TextMessage, server: MumbleServer.ServerPrx):
+    def __init__(self, user: MumbleServer.User, message: MumbleServer.TextMessage, server: MumbleServer.ServerPrx, server_id: str):
         self._user = user
         self._message = message
         self._server = server
+        self._server_id = server_id
 
     @strawberry.field(description="The user who sent the message, including their session ID (`User.id`).")
     def user(self) -> User:
@@ -220,7 +222,7 @@ class TextMessageEvent:
 
     @strawberry.field(description="The server this message was sent to.")
     def server_id(self) -> strawberry.ID:
-        return self._server.id()
+        return self._server_id
 
     @strawberry.field(description="Channels who were sent this message. Matches `Channel.id`.")
     def channel_ids(self) -> list[strawberry.ID]:
@@ -245,10 +247,13 @@ class UserChangeEvent:
     _server: strawberry.Private[MumbleServer.ServerPrx]
     _user: strawberry.Private[MumbleServer.User]
 
-    def __init__(self, changeType: UserChangeType, user: MumbleServer.User, server: MumbleServer.ServerPrx):
+    _server_id: strawberry.Private[str]
+
+    def __init__(self, changeType: UserChangeType, user: MumbleServer.User, server: MumbleServer.ServerPrx, server_id: str):
         self.changeType = changeType
         self._user = user
         self._server = server
+        self._server_id = server_id
 
     @strawberry.field(description="The user who changed their state.")
     def user(self) -> User:
@@ -256,7 +261,7 @@ class UserChangeEvent:
 
     @strawberry.field(description="The server this user is connected to.")
     def server_id(self) -> strawberry.ID:
-        return self._server.id()
+        return self._server_id
 
 
 @strawberry.enum
@@ -273,10 +278,13 @@ class ChannelChangeEvent:
     _channel: strawberry.Private[MumbleServer.Channel]
     _server: strawberry.Private[MumbleServer.ServerPrx]
 
-    def __init__(self, changeType: ChannelChangeType, channel: MumbleServer.Channel, server: MumbleServer.ServerPrx):
+    _server_id: strawberry.Private[str]
+
+    def __init__(self, changeType: ChannelChangeType, channel: MumbleServer.Channel, server: MumbleServer.ServerPrx, server_id: str):
         self.changeType = changeType
         self._channel = channel
         self._server = server
+        self._server_id = server_id
 
     @strawberry.field(description="The channel that changed its state.")
     def channel(self) -> Channel:
@@ -284,4 +292,4 @@ class ChannelChangeEvent:
 
     @strawberry.field(description="The parent server for this channel.")
     def server_id(self) -> strawberry.ID:
-        return self._server.id()
+        return self._server_id

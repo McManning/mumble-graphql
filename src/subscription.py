@@ -1,5 +1,4 @@
 
-import asyncio
 import typing
 import strawberry
 
@@ -8,23 +7,13 @@ from schema_types import ChannelChangeEvent, TextMessageEvent, UserChangeEvent
 
 
 async def create_subscription(manager: EventManager):
+    subscription_id = manager.add_subscriber()
     try:
-        subscription_id = manager.add_subscriber()
-
         while True:
-            events = manager.flush_subscriber(subscription_id)
-            if len(events) > 0:
-                yield events
-
-            await asyncio.sleep(0.5)
-    except asyncio.CancelledError:
-        if subscription_id:
-            manager.remove_subscriber(subscription_id)
-    except Exception as e:
-        # Server shutdown or otherwise disconnection
-        print(f"Error in subscription: {e}")
+            yield await manager.next_events(subscription_id)
+    finally:
+        # Runs on client disconnect (cancellation / generator close) and errors.
         manager.remove_subscriber(subscription_id)
-        raise ValueError(f"Error in subscription: {e}")
 
 
 @strawberry.type

@@ -49,3 +49,8 @@ def set_texture_cache(server_id: str, user_id: str, texture: bytes | None) -> st
     key = get_cache_key(server_id, user_id)
     texture_cache[key] = data_uri
     return data_uri
+
+
+def invalidate_texture_cache(server_id: str, user_id: str):
+    """Drop a cached texture so the next lookup re-fetches it from Murmur"""
+    texture_cache.pop(get_cache_key(server_id, user_id), None)
