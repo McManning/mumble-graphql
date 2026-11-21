@@ -213,23 +213,28 @@ class User:
 
 @strawberry.type(description="Event when a user sends a text message.")
 class TextMessageEvent:
-    _user: strawberry.Private[MumbleServer.User]
+    _user: strawberry.Private[Optional[MumbleServer.User]]
     _message: strawberry.Private[MumbleServer.TextMessage]
     _server: strawberry.Private[MumbleServer.ServerPrx]
     _server_id: strawberry.Private[str]
 
-    def __init__(self, user: MumbleServer.User, message: MumbleServer.TextMessage, server: MumbleServer.ServerPrx, server_id: str):
+    def __init__(self, user: Optional[MumbleServer.User], message: MumbleServer.TextMessage, server: MumbleServer.ServerPrx, server_id: str):
+        """`user` is None for messages the server sent (via this API's mutations)."""
         self._user = user
         self._message = message
         self._server = server
         self._server_id = server_id
 
-    @strawberry.field(description="The user who sent the message, including their session ID (`User.id`).")
-    def user(self) -> User:
+    @strawberry.field(description="The user who sent the message, including their session ID (`User.id`). Null if the server sent it through this API's `sendMessage` / `sendChannelMessage` mutations.")
+    def user(self) -> Optional[User]:
+        if self._user is None:
+            return None
         return User(self._user, self._server, self._server_id)
 
-    @strawberry.field(description="Registered user ID of the sender. -1 if the sender is anonymous; use `user.id` (session ID) to identify anonymous senders.")
-    def user_id(self) -> strawberry.ID:
+    @strawberry.field(description="Registered user ID of the sender. -1 if the sender is anonymous; use `user.id` (session ID) to identify anonymous senders. Null if the server sent the message.")
+    def user_id(self) -> Optional[strawberry.ID]:
+        if self._user is None:
+            return None
         return self._user.userid
 
     @strawberry.field(description="The contents of the message.")
@@ -242,11 +247,15 @@ class TextMessageEvent:
 
     @strawberry.field(description="Channels who were sent this message. Matches `Channel.id`.")
     def channel_ids(self) -> list[strawberry.ID]:
-        return self._message.channels
+        return list(self._message.channels or [])
+
+    @strawberry.field(description="Channels whose whole tree (the channel and all its subchannels) was sent this message. Matches `Channel.id`.")
+    def tree_ids(self) -> list[strawberry.ID]:
+        return list(self._message.trees or [])
 
     @strawberry.field(description="Sessions (connected users) who were sent this message.")
     def session_ids(self) -> list[strawberry.ID]:
-        return self._message.sessions
+        return list(self._message.sessions or [])
 
 
 @strawberry.enum

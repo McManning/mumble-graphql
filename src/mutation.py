@@ -5,7 +5,23 @@ from strawberry import ID
 from ice_calls import call
 from mumble import require_mumble_server
 
-from schema_types import UserStateInput
+import MumbleServer
+from events import text_message_events
+from schema_types import TextMessageEvent, UserStateInput
+
+
+def _publish_server_message(server, server_id, text, sessions=(), channels=(), trees=()):
+    """Publish a message the server sent to the `textMessage` subscription.
+
+    Murmur only fires the userTextMessage callback for messages typed by
+    connected clients, never for ones sent through Ice. So messages sent via
+    this API are published here, with no sender. Messages other Ice clients
+    send directly are invisible to us.
+    """
+    message = MumbleServer.TextMessage(
+        sessions=list(sessions), channels=list(channels), trees=list(trees), text=text)
+    text_message_events.publish(
+        TextMessageEvent(None, message, server, str(server_id)))
 
 
 @strawberry.type
@@ -16,16 +32,21 @@ class Mutation:
         await call(server.setConf, "welcometext", text)
         return True
 
-    @strawberry.mutation(description="Send text message to a single user.")
+    @strawberry.mutation(description="Send text message to a single user. Also published to the `textMessage` subscription with a null sender.")
     async def send_message(self, server_id: ID, session_id: ID, text: str) -> bool:
         server = require_mumble_server(server_id)
         await call(server.sendMessage, int(session_id), text)
+        _publish_server_message(server, server_id, text, sessions=[int(session_id)])
         return True
 
-    @strawberry.mutation(description="Send text message to channel or a tree of channels.")
+    @strawberry.mutation(description="Send text message to channel or a tree of channels. Also published to the `textMessage` subscription with a null sender.")
     async def send_channel_message(self, server_id: ID, channel_id: ID, text: str, tree: bool = True) -> bool:
         server = require_mumble_server(server_id)
         await call(server.sendMessageChannel, int(channel_id), tree, text)
+        if tree:
+            _publish_server_message(server, server_id, text, trees=[int(channel_id)])
+        else:
+            _publish_server_message(server, server_id, text, channels=[int(channel_id)])
         return True
 
     @strawberry.mutation(description="Set user state. You can use this to move, mute and deafen users.")

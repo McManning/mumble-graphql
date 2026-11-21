@@ -176,20 +176,24 @@ mutation StopListening {
 
 Subscriptions are against all servers simultaneously. Subscriptions will stay connected even if a Mumble server is stopped or restarted.
 
+`textMessage` includes messages sent through this API's `sendMessage` and `sendChannelMessage` mutations, with a null `user`. Messages that other tools send directly over Ice (e.g. bots calling `Server.sendMessage`) **do not appear**: Murmur only reports messages typed by connected clients to Ice callbacks. To see bot messages in the subscription, have those bots send through this API.
+
 ```graphql
-# User sends a message to one or more channels or directly to other users
+# A user or the server sends a message to one or more channels or directly to other users
 subscription TextMessage {
   textMessage {
     text
     serverId
     # Sender. `user.id` is the sender's session ID, which also
     # identifies anonymous users (whose `userId` is -1).
+    # Null when the server sent the message (see above).
     user {
       id
       userId
       name
     }
     channelIds # Recipient channels
+    treeIds    # Recipient channel trees (channel + all subchannels)
     sessionIds # Recipient sessions (direct messages)
   }
 }
