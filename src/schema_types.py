@@ -4,7 +4,7 @@ from typing import Optional
 import strawberry
 
 import MumbleServer
-from ice_calls import call
+from ice_calls import call, call_or_none
 from textures import get_texture
 from utils import address_tuple_to_ipv6, format_client_version
 
@@ -338,5 +338,79 @@ class ChannelChangeEvent:
         return self._server_id
 
     @strawberry.field(description="When this API received the event, in UTC.")
+    def timestamp(self) -> datetime:
+        return self._timestamp
+
+
+@strawberry.enum(description="Which Mumble client menu shows a context action.")
+class ContextActionContext(Enum):
+    SERVER = strawberry.enum_value(0x01, description="The Server menu in the client's main menu bar.")
+    CHANNEL = strawberry.enum_value(0x02, description="A channel's right-click menu.")
+    USER = strawberry.enum_value(0x04, description="A user's right-click menu.")
+
+
+@strawberry.type(description="Event when a user clicks a context action menu entry added by the `contextAction` subscription.")
+class ContextActionEvent:
+    _registration_id: strawberry.Private[str]
+    _action: strawberry.Private[str]
+    _user: strawberry.Private[MumbleServer.User]
+    _session: strawberry.Private[int]
+    _channel_id: strawberry.Private[int]
+    _server: strawberry.Private[MumbleServer.ServerPrx]
+    _server_id: strawberry.Private[str]
+    _timestamp: strawberry.Private[datetime]
+
+    def __init__(self, registration, user: MumbleServer.User, session: int, channel_id: int, server: MumbleServer.ServerPrx, server_id: str):
+        """`registration` is a context_actions.ContextActionRegistration."""
+        self._registration_id = registration.id
+        self._action = registration.action
+        self._user = user
+        self._session = session
+        self._channel_id = channel_id
+        self._server = server
+        self._server_id = server_id
+        self._timestamp = datetime.now(timezone.utc)
+
+    @strawberry.field(description="The `action` given to the subscription.")
+    def action(self) -> str:
+        return self._action
+
+    @strawberry.field(description="The user who clicked the menu entry.")
+    def user(self) -> User:
+        return User(self._user, self._server, self._server_id)
+
+    @strawberry.field(description="Session ID (`User.id`) of the user whose menu was used. Null unless clicked in a USER context menu.")
+    def target_session_id(self) -> Optional[strawberry.ID]:
+        # Murmur sends 0 when there is no target user.
+        return self._session if self._session > 0 else None
+
+    @strawberry.field(description="The user whose menu was used, as they are now. Null unless clicked in a USER context menu, or if they have since disconnected.")
+    async def target_user(self) -> Optional[User]:
+        if self._session <= 0:
+            return None
+        user = await call_or_none(
+            (MumbleServer.InvalidSessionException, MumbleServer.ServerBootedException),
+            self._server.getState, self._session)
+        return None if user is None else User(user, self._server, self._server_id)
+
+    @strawberry.field(description="ID of the channel whose menu was used. Null unless clicked in a CHANNEL context menu.")
+    def target_channel_id(self) -> Optional[strawberry.ID]:
+        # Murmur sends -1 when there is no target channel.
+        return self._channel_id if self._channel_id >= 0 else None
+
+    @strawberry.field(description="The channel whose menu was used, as it is now. Null unless clicked in a CHANNEL context menu, or if it has since been removed.")
+    async def target_channel(self) -> Optional[Channel]:
+        if self._channel_id < 0:
+            return None
+        channel = await call_or_none(
+            (MumbleServer.InvalidChannelException, MumbleServer.ServerBootedException),
+            self._server.getChannelState, self._channel_id)
+        return None if channel is None else Channel(channel)
+
+    @strawberry.field(description="The server the action was clicked on.")
+    def server_id(self) -> strawberry.ID:
+        return self._server_id
+
+    @strawberry.field(description="When this API received the click, in UTC.")
     def timestamp(self) -> datetime:
         return self._timestamp

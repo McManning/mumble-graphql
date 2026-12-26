@@ -3,8 +3,9 @@ import os
 import threading
 import Ice
 import MumbleServer
-from schema_types import ChannelChangeEvent, ChannelChangeType, TextMessageEvent, UserChangeEvent, UserChangeType
-from events import text_message_events, user_change_events, channel_change_events
+from schema_types import ChannelChangeEvent, ChannelChangeType, ContextActionEvent, TextMessageEvent, UserChangeEvent, UserChangeType
+from events import text_message_events, user_change_events, channel_change_events, context_action_events
+from context_actions import ContextActionRegistration, ContextActionRegistry
 from ice_calls import not_found, unavailable
 from textures import invalidate_texture_cache
 
@@ -36,14 +37,40 @@ class MetaCallback(MumbleServer.MetaCallback):
         pass
 
 
-class ServerContextCallback(MumbleServer.ServerContextCallback):
-    """Callback for injecting additional content into the Murmur context menu"""
+class ContextActionCallback(MumbleServer.ServerContextCallback):
+    """Receives clicks on one context action registration's menu entry."""
 
-    def __init__(self, server):
-        self.server = server
+    def __init__(self, client: "MumbleClient", registration: ContextActionRegistration):
+        self._client = client
+        self._registration = registration
 
-    def contextAction(self, action, p, session, channel_id):
-        log.debug("Context action %s from %s", action, p)
+    def contextAction(self, action, usr, session, channelid, current=None):
+        # Murmur removes a callback that raises, so never let anything escape.
+        try:
+            server_id = self._registration.server_id
+            server = self._client.servers.get(server_id)
+            if server is None:
+                return
+            context_action_events.publish(ContextActionEvent(
+                self._registration, usr, session, channelid, server, server_id))
+        except Exception:
+            log.exception("Error handling context action %s", action)
+
+
+class _AdapterCallbackHost:
+    """Hosts ContextActionCallback servants on one Ice object adapter."""
+
+    def __init__(self, client: "MumbleClient", adapter):
+        self._client = client
+        self._adapter = adapter
+
+    def add(self, registration: ContextActionRegistration):
+        return MumbleServer.ServerContextCallbackPrx.uncheckedCast(
+            self._adapter.addWithUUID(ContextActionCallback(self._client, registration))
+        )
+
+    def remove(self, proxy):
+        self._adapter.remove(proxy.ice_getIdentity())
 
 
 class ServerCallback(MumbleServer.ServerCallback):
@@ -51,7 +78,8 @@ class ServerCallback(MumbleServer.ServerCallback):
     _server: MumbleServer.ServerPrx
     _server_id: str
 
-    def __init__(self, server: MumbleServer.ServerPrx, server_id: str):
+    def __init__(self, client: "MumbleClient", server: MumbleServer.ServerPrx, server_id: str):
+        self._client = client
         self._server = server
         # Captured once so events still know their server after it stops.
         self._server_id = server_id
@@ -74,6 +102,8 @@ class ServerCallback(MumbleServer.ServerCallback):
 
     def userConnected(self, user, current=None):
         self._invalidate_texture(user)
+        # Murmur adds context actions per session, so new users need them too.
+        self._client.context_actions.user_connected(self._server_id, user)
         self._publish_user(UserChangeType.CONNECTED, user)
 
     def userDisconnected(self, user, current=None):
@@ -124,6 +154,8 @@ class MumbleClient:
         self._ids_by_identity: dict[tuple[str, str], str] = {}
         # connect() can be called from request handlers and the heartbeat thread.
         self._lock = threading.RLock()
+        # Survives reconnects; re-applied by bind_events.
+        self.context_actions = ContextActionRegistry(lambda server_id: self.servers.get(server_id))
 
     def connect(self):
         with self._lock:
@@ -177,6 +209,7 @@ class MumbleClient:
                     self.comm.destroy()
                 except Exception as e:
                     log.warning("Error closing Ice communicator: %r", e)
+                self.context_actions.unbind()
 
             self.comm = None
             self.meta = None
@@ -214,7 +247,7 @@ class MumbleClient:
 
     def attach_server_callback(self, adapter, server: MumbleServer.ServerPrx, server_id: str):
         server_cb = MumbleServer.ServerCallbackPrx.uncheckedCast(
-            adapter.addWithUUID(ServerCallback(server, server_id))
+            adapter.addWithUUID(ServerCallback(self, server, server_id))
         )
         server.addCallback(server_cb)
 
@@ -233,6 +266,9 @@ class MumbleClient:
         # Attach event handlers to all already running server instances
         for server in meta.getBootedServers():
             self.attach_server_callback(adapter, server, self._server_id(server))
+
+        # Re-add context actions; Murmur forgot them with the old connection.
+        self.context_actions.bind(_AdapterCallbackHost(self, adapter))
 
 
 _client = None

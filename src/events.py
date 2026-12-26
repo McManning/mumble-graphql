@@ -5,7 +5,7 @@ import threading
 from typing import Generic, TypeVar
 from uuid import UUID, uuid4
 
-from schema_types import ChannelChangeEvent, TextMessageEvent, UserChangeEvent
+from schema_types import ChannelChangeEvent, ContextActionEvent, TextMessageEvent, UserChangeEvent
 
 log = logging.getLogger(__name__)
 
@@ -76,3 +76,4 @@ class EventManager(Generic[TEvent]):
 text_message_events = EventManager[TextMessageEvent]()
 user_change_events = EventManager[UserChangeEvent]()
 channel_change_events = EventManager[ChannelChangeEvent]()
+context_action_events = EventManager[ContextActionEvent]()

@@ -256,3 +256,41 @@ subscription UserChange {
   }
 }
 ```
+
+#### Context actions
+
+`contextAction` adds an entry to Mumble clients' menus and sends an event every time someone clicks it. The entry exists only while the subscription is open: closing it (or the GraphQL client disconnecting) removes the entry from every client. Users who connect later get the entry too, and it is re-added if the bridge reconnects to Ice.
+
+- `contexts`: which menus show the entry. Pick one or more:
+  - `SERVER`: the **Server** menu in the client's main menu bar.
+  - `CHANNEL`: a channel's right-click menu.
+  - `USER`: a user's right-click menu.
+
+  Where entries appear is up to the Mumble client. Older clients also had User and Channel menus in the menu bar that showed `CHANNEL` and `USER` entries. Murmur's Ice interface only offers these three contexts, so the bridge can't add new top-level menus or place entries anywhere else.
+- `userIds`, `usernames`, `groups`: optional restrictions. A user sees the entry if they match **any** restriction given. With none given, everyone sees it.
+  - `usernames` is case-insensitive. Unregistered users can choose any unregistered name, so prefer `userIds` or `groups` for anything sensitive.
+  - `groups` are the groups defined in the root channel's ACL, and only include registered users. Membership is checked when a user connects (or when the subscription starts), so group changes apply from the user's next connection.
+
+Mumble doesn't check permissions for context actions. Restrictions only control who sees the entry, so check `user` before doing anything sensitive. A click gets no reply in the client; use `sendMessage` if the user should get feedback.
+
+```graphql
+subscription Summon {
+  contextAction(
+    serverId: "1"
+    action: "summon"
+    text: "Summon to my channel"
+    contexts: [USER]
+    groups: ["admin"]
+    userIds: ["42"]
+  ) {
+    action
+    serverId
+    timestamp
+    user { id userId name channel } # Who clicked
+    targetSessionId                 # Set for USER menus
+    targetUser { id name }          # Null if they have since left
+    targetChannelId                 # Set for CHANNEL menus
+    targetChannel { id name }
+  }
+}
+```

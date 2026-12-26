@@ -54,6 +54,7 @@ async def lifespan(app: FastAPI):
     finally:
         scheduler.shutdown(wait=False)
         await asyncio.to_thread(client.disconnect)
+        client.context_actions.shutdown()
 
 app = FastAPI(lifespan=lifespan)
 
